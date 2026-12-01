@@ -171,9 +171,21 @@ export default function BlogForm() {
   const jsonLdData = useMemo(() => {
     const postSlug = formData.slug.trim() || "post-preview";
     const postUrl = `${siteUrl}/blogs/${postSlug}`;
-    const coverUrl = imagePreview && imagePreview.startsWith("http")
-      ? imagePreview
+    const rawPreview = (imagePreview || "").trim();
+    const coverUrl = rawPreview.startsWith("http")
+      ? rawPreview
+      : rawPreview && !rawPreview.startsWith("blob:") && !rawPreview.startsWith("data:")
+      ? `https://backendapp.ashirwadfurnex.com${rawPreview.startsWith("/") ? "" : "/"}${rawPreview}`
       : `${siteUrl}/images/default-blog.png`;
+
+    const plainExcerpt = String(formData.description || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+
+    const authorName = formData.author.trim() || "Ashirwad Furnex";
+    const isOrgAuthor = /^(admin|ashirwad\s*furnex)$/i.test(authorName);
 
     const schemaGraph = [
       {
@@ -183,16 +195,22 @@ export default function BlogForm() {
           "@type": "WebPage",
           "@id": postUrl,
         },
-        headline: formData.title.trim() || "Untitled Blog Post",
-        description: formData.metaDescription.trim() || formData.title.trim() || "",
+        headline: formData.metaTitle.trim() || formData.title.trim() || "Untitled Blog Post",
+        description: formData.metaDescription.trim() || plainExcerpt || formData.title.trim() || "",
         url: postUrl,
-        image: coverUrl,
+        image: [coverUrl],
         datePublished: currentIso,
         dateModified: currentIso,
-        author: {
-          "@type": "Person",
-          name: formData.author.trim() || "Admin",
-        },
+        author: isOrgAuthor
+          ? {
+              "@type": "Organization",
+              name: "Ashirwad Furnex",
+              url: siteUrl,
+            }
+          : {
+              "@type": "Person",
+              name: authorName,
+            },
         publisher: {
           "@type": "Organization",
           name: "Ashirwad Furnex",
@@ -202,22 +220,26 @@ export default function BlogForm() {
             url: `${siteUrl}/logo.png`,
           },
         },
+        mainEntityOfPage: {
+          "@type": "WebPage",
+          "@id": postUrl,
+        },
       },
     ];
 
-    if (formData.faqs && formData.faqs.length > 0 && formData.faqs[0].question.trim()) {
+    const validFaqs = (formData.faqs || []).filter((f) => f.question.trim() && f.answer.trim());
+    if (validFaqs.length > 0) {
       schemaGraph.push({
         "@type": "FAQPage",
-        mainEntity: formData.faqs
-          .filter((f) => f.question.trim() && f.answer.trim())
-          .map((f) => ({
-            "@type": "Question",
-            name: f.question.trim(),
-            acceptedAnswer: {
-              "@type": "Answer",
-              text: f.answer.trim(),
-            },
-          })),
+        "@id": `${postUrl}#faq`,
+        mainEntity: validFaqs.map((f) => ({
+          "@type": "Question",
+          name: f.question.trim(),
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: f.answer.trim(),
+          },
+        })),
       });
     }
 

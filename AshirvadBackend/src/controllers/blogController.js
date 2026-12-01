@@ -57,11 +57,29 @@ const publishDueScheduledBlogs = async () => {
 const generateBlogSchema = (blog) => {
   if (!blog) return null;
   const siteUrl = "https://www.ashirwadfurnex.com";
+  const apiOrigin = (process.env.API_URL || "https://backendapp.ashirwadfurnex.com").replace(/\/$/, "");
   const postSlug = blog.slug || "";
   const postUrl = `${siteUrl}/blogs/${postSlug}`;
-  const coverUrl =
-    blog.featuredImage?.url ||
-    (typeof blog.featuredImage === "string" ? blog.featuredImage : `${siteUrl}/images/default-blog.png`);
+
+  const rawImg =
+    typeof blog.featuredImage === "string"
+      ? blog.featuredImage.trim()
+      : (blog.featuredImage?.url || "").trim();
+
+  let coverUrl = `${siteUrl}/images/default-blog.png`;
+  if (rawImg) {
+    if (rawImg.startsWith("http://") || rawImg.startsWith("https://")) {
+      coverUrl = rawImg;
+    } else {
+      coverUrl = `${apiOrigin}${rawImg.startsWith("/") ? "" : "/"}${rawImg}`;
+    }
+  }
+
+  const plainExcerpt = String(blog.description || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
 
   const publishedDate = blog.publishedAt
     ? new Date(blog.publishedAt).toISOString()
@@ -73,6 +91,9 @@ const generateBlogSchema = (blog) => {
     ? new Date(blog.updatedAt).toISOString()
     : publishedDate;
 
+  const authorName = (blog.author || "").trim() || "Ashirwad Furnex";
+  const isOrgAuthor = /^(admin|ashirwad\s*furnex)$/i.test(authorName);
+
   const schemaGraph = [
     {
       "@type": "BlogPosting",
@@ -81,16 +102,22 @@ const generateBlogSchema = (blog) => {
         "@type": "WebPage",
         "@id": postUrl,
       },
-      headline: blog.title || "",
-      description: blog.metaDescription || blog.title || "",
+      headline: (blog.metaTitle || blog.title || "").trim(),
+      description: (blog.metaDescription || plainExcerpt || blog.title || "").trim(),
       url: postUrl,
-      image: coverUrl,
+      image: [coverUrl],
       datePublished: publishedDate,
       dateModified: modifiedDate,
-      author: {
-        "@type": "Person",
-        name: blog.author || "Ashirwad Furnex Team",
-      },
+      author: isOrgAuthor
+        ? {
+            "@type": "Organization",
+            name: "Ashirwad Furnex",
+            url: siteUrl,
+          }
+        : {
+            "@type": "Person",
+            name: authorName,
+          },
       publisher: {
         "@type": "Organization",
         name: "Ashirwad Furnex",
@@ -107,20 +134,22 @@ const generateBlogSchema = (blog) => {
     },
   ];
 
-  if (Array.isArray(blog.faqs) && blog.faqs.length > 0 && blog.faqs[0].question) {
+  const validFaqs = Array.isArray(blog.faqs)
+    ? blog.faqs.filter((faq) => faq?.question?.trim() && faq?.answer?.trim())
+    : [];
+
+  if (validFaqs.length > 0) {
     schemaGraph.push({
       "@type": "FAQPage",
       "@id": `${postUrl}#faq`,
-      mainEntity: blog.faqs
-        .filter((faq) => faq.question && faq.answer)
-        .map((faq) => ({
-          "@type": "Question",
-          name: faq.question,
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: faq.answer,
-          },
-        })),
+      mainEntity: validFaqs.map((faq) => ({
+        "@type": "Question",
+        name: faq.question.trim(),
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: faq.answer.trim(),
+        },
+      })),
     });
   }
 

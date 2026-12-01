@@ -18,6 +18,7 @@ import {
   Code,
   Eye,
   RemoveFormatting,
+  Table,
 } from "lucide-react";
 
 /**
@@ -48,6 +49,51 @@ function cleanPastedHtml(htmlString) {
 
     const tag = node.tagName.toLowerCase();
 
+    // Google Docs wraps entire copied blocks in <b style="font-weight:normal;">...</b>
+    // Unwrap <b> or <strong> if its inline style explicitly sets normal font-weight
+    if (tag === "b" || tag === "strong") {
+      const style = node.getAttribute("style") || "";
+      if (/font-weight\s*:\s*(normal|[1-5]00)/i.test(style)) {
+        const parent = node.parentNode;
+        const children = Array.from(node.childNodes);
+        children.forEach((child) => {
+          parent.insertBefore(child, node);
+          sanitizeNode(child);
+        });
+        node.remove();
+        return;
+      }
+    }
+
+    // Convert <span style="font-weight: bold/700"> to <strong>, unwrap plain <span>
+    if (tag === "span") {
+      const style = node.getAttribute("style") || "";
+      const isBoldSpan = /font-weight\s*:\s*(bold|bolder|[6-9]00)/i.test(style);
+      const isItalicSpan = /font-style\s*:\s*italic/i.test(style);
+      if (isBoldSpan) {
+        const strong = document.createElement("strong");
+        strong.innerHTML = node.innerHTML;
+        node.replaceWith(strong);
+        sanitizeNode(strong);
+        return;
+      }
+      if (isItalicSpan) {
+        const em = document.createElement("em");
+        em.innerHTML = node.innerHTML;
+        node.replaceWith(em);
+        sanitizeNode(em);
+        return;
+      }
+      const parent = node.parentNode;
+      const children = Array.from(node.childNodes);
+      children.forEach((child) => {
+        parent.insertBefore(child, node);
+        sanitizeNode(child);
+      });
+      node.remove();
+      return;
+    }
+
     // Check if paragraph is disguised as a heading via font-size or font-weight
     if (tag === "p" || tag === "div") {
       const style = node.getAttribute("style") || "";
@@ -73,8 +119,10 @@ function cleanPastedHtml(htmlString) {
       }
     }
 
-    // Keep allowed attributes
-    const allowedAttrs = tag === "a" ? ["href", "target", "title"] : [];
+    // Keep allowed attributes (preserve colspan/rowspan for tables)
+    let allowedAttrs = [];
+    if (tag === "a") allowedAttrs = ["href", "target", "title"];
+    else if (tag === "td" || tag === "th") allowedAttrs = ["colspan", "rowspan"];
     Array.from(node.attributes).forEach((attr) => {
       if (!allowedAttrs.includes(attr.name.toLowerCase())) {
         node.removeAttribute(attr.name);
@@ -100,6 +148,19 @@ function cleanPastedHtml(htmlString) {
  */
 function plainTextToHtml(text) {
   if (!text) return "";
+
+  // Detect tab-separated table data (e.g., copied from Excel/Google Sheets)
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+  if (lines.length >= 2 && lines.every((l) => l.includes("\t"))) {
+    const rows = lines.map((line) => line.split("\t").map((cell) => escapeHtml(cell.trim())));
+    const headerCells = rows[0].map((cell) => `<th>${cell}</th>`).join("");
+    const bodyRows = rows
+      .slice(1)
+      .map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`)
+      .join("");
+    return `<table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table><p><br/></p>`;
+  }
+
   const paragraphs = text
     .split(/\r?\n\r?\n+/)
     .map((p) => p.trim())
@@ -195,6 +256,28 @@ export default function RichTextEditor({
     if (url) {
       executeCmd("createLink", url);
     }
+  };
+
+  const handleInsertTable = () => {
+    if (viewMode !== "visual") return;
+    const rowsInput = window.prompt("Number of rows (including header):", "3");
+    if (!rowsInput) return;
+    const colsInput = window.prompt("Number of columns:", "3");
+    if (!colsInput) return;
+
+    const rows = Math.min(20, Math.max(2, parseInt(rowsInput, 10) || 3));
+    const cols = Math.min(10, Math.max(1, parseInt(colsInput, 10) || 3));
+
+    const headerCells = Array.from({ length: cols }, (_, c) => `<th>Header ${c + 1}</th>`).join("");
+    const bodyRows = Array.from({ length: rows - 1 }, () => {
+      const cells = Array.from({ length: cols }, () => `<td>Cell</td>`).join("");
+      return `<tr>${cells}</tr>`;
+    }).join("");
+
+    const tableHtml = `<table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table><p><br/></p>`;
+    if (editorRef.current) editorRef.current.focus();
+    document.execCommand("insertHTML", false, tableHtml);
+    handleInput();
   };
 
   // Smart Paste Handler
@@ -478,6 +561,14 @@ export default function RichTextEditor({
           </button>
           <button
             type="button"
+            onClick={handleInsertTable}
+            title="Insert Table"
+            className="rounded p-1.5 hover:bg-stone-200 text-stone-700 transition"
+          >
+            <Table className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => handleFormatBlock("blockquote")}
             title="Quote Block"
             className="rounded p-1.5 hover:bg-stone-200 text-stone-700 transition"
@@ -565,6 +656,11 @@ export default function RichTextEditor({
 
       {/* Inline styles for the rich visual content editor */}
       <style>{`
+        .rich-editor-content {
+          font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          font-weight: 400;
+          color: #1f2937;
+        }
         .rich-editor-content:empty:before {
           content: attr(data-placeholder);
           color: #9ca3af;
@@ -572,7 +668,7 @@ export default function RichTextEditor({
         }
         .rich-editor-content h1 {
           font-size: 1.85rem;
-          font-weight: 800;
+          font-weight: 700;
           color: #111827;
           margin-top: 1.25rem;
           margin-bottom: 0.5rem;
@@ -588,7 +684,7 @@ export default function RichTextEditor({
         }
         .rich-editor-content h3 {
           font-size: 1.2rem;
-          font-weight: 600;
+          font-weight: 700;
           color: #374151;
           margin-top: 1rem;
           margin-bottom: 0.4rem;
@@ -596,34 +692,43 @@ export default function RichTextEditor({
         }
         .rich-editor-content h4 {
           font-size: 1.05rem;
-          font-weight: 600;
+          font-weight: 700;
           color: #4b5563;
           margin-top: 0.85rem;
           margin-bottom: 0.35rem;
         }
         .rich-editor-content p {
           font-size: 0.95rem;
+          font-weight: 400;
           color: #374151;
           margin-bottom: 0.85rem;
           line-height: 1.65;
+        }
+        .rich-editor-content b,
+        .rich-editor-content strong {
+          font-weight: 700;
         }
         .rich-editor-content ul {
           list-style-type: disc;
           padding-left: 1.5rem;
           margin-bottom: 0.85rem;
+          font-weight: 400;
         }
         .rich-editor-content ol {
           list-style-type: decimal;
           padding-left: 1.5rem;
           margin-bottom: 0.85rem;
+          font-weight: 400;
         }
         .rich-editor-content li {
           margin-bottom: 0.35rem;
+          font-weight: 400;
         }
         .rich-editor-content blockquote {
           border-left: 4px solid #6366f1;
           padding: 0.5rem 1rem;
           font-style: italic;
+          font-weight: 400;
           background-color: #f8fafc;
           color: #475569;
           margin-top: 0.75rem;
@@ -631,9 +736,37 @@ export default function RichTextEditor({
           border-radius: 0 0.375rem 0.375rem 0;
         }
         .rich-editor-content a {
-          color: #4f46e5;
+          color: #1d4ed8;
           text-decoration: underline;
-          font-weight: 500;
+          font-weight: 700;
+        }
+        .rich-editor-content table {
+          width: 100%;
+          border-collapse: collapse;
+          margin-top: 1rem;
+          margin-bottom: 1rem;
+          font-size: 0.9rem;
+          border: 1px solid #cbd5e1;
+        }
+        .rich-editor-content th,
+        .rich-editor-content td {
+          border: 1px solid #cbd5e1;
+          padding: 0.6rem 0.75rem;
+          text-align: left;
+          vertical-align: top;
+        }
+        .rich-editor-content th {
+          background-color: #f1f5f9;
+          font-weight: 700;
+          color: #0f172a;
+        }
+        .rich-editor-content td {
+          font-weight: 400;
+          color: #334155;
+        }
+        .rich-editor-content td p,
+        .rich-editor-content th p {
+          margin-bottom: 0;
         }
       `}</style>
     </div>
